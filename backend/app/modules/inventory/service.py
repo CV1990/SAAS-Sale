@@ -1,12 +1,13 @@
+from typing import Optional, List
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional, List, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_
 from fastapi import HTTPException, status
+
 from app.modules.inventory.models import (
     ProductCategory, Product, Warehouse, Location, StockMove, StockQuant, Lot,
-    MoveType, MoveState
+    StockMoveState, StockMoveType,
 )
 from app.modules.inventory.schemas import (
     ProductCategoryCreate, ProductCategoryUpdate,
@@ -14,21 +15,21 @@ from app.modules.inventory.schemas import (
     WarehouseCreate, WarehouseUpdate,
     LocationCreate, LocationUpdate,
     StockMoveCreate,
-    StockOverviewResponse, StockQuantResponse,
+    LotCreate,
+    StockOverviewItem,
+    ProductStockByLocation,
     InventoryAdjustment,
 )
 
 
 class InventoryService:
-    # ── Product Categories ────────────────────────────────────────────────────
 
-    async def get_categories(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> Tuple[int, List[ProductCategory]]:
-        query = select(ProductCategory).where(ProductCategory.tenant_id == tenant_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit))
-        return count, list(result.scalars().all())
+    # --- Product Categories ---
+    async def get_categories(self, db: AsyncSession, tenant_id: int) -> List[ProductCategory]:
+        result = await db.execute(select(ProductCategory).where(ProductCategory.tenant_id == tenant_id))
+        return result.scalars().all()
 
-    async def get_category(self, db: AsyncSession, cat_id: int, tenant_id: int) -> ProductCategory:
+    async def get_category(self, db: AsyncSession, tenant_id: int, cat_id: int) -> ProductCategory:
         result = await db.execute(select(ProductCategory).where(ProductCategory.id == cat_id, ProductCategory.tenant_id == tenant_id))
         cat = result.scalar_one_or_none()
         if not cat:
@@ -42,71 +43,68 @@ class InventoryService:
         await db.refresh(cat)
         return cat
 
-    async def update_category(self, db: AsyncSession, cat_id: int, tenant_id: int, data: ProductCategoryUpdate) -> ProductCategory:
-        cat = await self.get_category(db, cat_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(cat, field, value)
-        db.add(cat)
+    async def update_category(self, db: AsyncSession, tenant_id: int, cat_id: int, data: ProductCategoryUpdate) -> ProductCategory:
+        cat = await self.get_category(db, tenant_id, cat_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(cat, k, v)
         await db.flush()
         await db.refresh(cat)
         return cat
 
-    async def delete_category(self, db: AsyncSession, cat_id: int, tenant_id: int) -> None:
-        cat = await self.get_category(db, cat_id, tenant_id)
+    async def delete_category(self, db: AsyncSession, tenant_id: int, cat_id: int) -> None:
+        cat = await self.get_category(db, tenant_id, cat_id)
         cat.is_active = False
-        db.add(cat)
         await db.flush()
 
-    # ── Products ─────────────────────────────────────────────────────────────
+    # --- Products ---
+    async def get_products(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> List[Product]:
+        result = await db.execute(
+            select(Product).where(Product.tenant_id == tenant_id).offset(skip).limit(limit)
+        )
+        return result.scalars().all()
 
-    async def get_products(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100, search: Optional[str] = None) -> Tuple[int, List[Product]]:
-        query = select(Product).where(Product.tenant_id == tenant_id)
-        if search:
-            term = f"%{search}%"
-            query = query.where(or_(Product.name.ilike(term), Product.sku.ilike(term), Product.barcode.ilike(term)))
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit))
-        return count, list(result.scalars().all())
-
-    async def get_product(self, db: AsyncSession, product_id: int, tenant_id: int) -> Product:
+    async def get_product(self, db: AsyncSession, tenant_id: int, product_id: int) -> Product:
         result = await db.execute(select(Product).where(Product.id == product_id, Product.tenant_id == tenant_id))
-        prod = result.scalar_one_or_none()
-        if not prod:
+        product = result.scalar_one_or_none()
+        if not product:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
-        return prod
+        return product
 
     async def create_product(self, db: AsyncSession, tenant_id: int, data: ProductCreate) -> Product:
-        prod = Product(tenant_id=tenant_id, **data.model_dump())
-        db.add(prod)
+        if not data.code:
+            count_result = await db.execute(select(func.count()).select_from(Product).where(Product.tenant_id == tenant_id))
+            count = count_result.scalar_one()
+            code = f"PROD-{tenant_id:04d}-{(count + 1):05d}"
+        else:
+            code = data.code
+        product_data = data.model_dump()
+        product_data["code"] = code
+        product = Product(tenant_id=tenant_id, **product_data)
+        db.add(product)
         await db.flush()
-        await db.refresh(prod)
-        return prod
+        await db.refresh(product)
+        return product
 
-    async def update_product(self, db: AsyncSession, product_id: int, tenant_id: int, data: ProductUpdate) -> Product:
-        prod = await self.get_product(db, product_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(prod, field, value)
-        db.add(prod)
+    async def update_product(self, db: AsyncSession, tenant_id: int, product_id: int, data: ProductUpdate) -> Product:
+        product = await self.get_product(db, tenant_id, product_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(product, k, v)
         await db.flush()
-        await db.refresh(prod)
-        return prod
+        await db.refresh(product)
+        return product
 
-    async def delete_product(self, db: AsyncSession, product_id: int, tenant_id: int) -> None:
-        prod = await self.get_product(db, product_id, tenant_id)
-        prod.is_active = False
-        db.add(prod)
+    async def delete_product(self, db: AsyncSession, tenant_id: int, product_id: int) -> None:
+        product = await self.get_product(db, tenant_id, product_id)
+        product.is_active = False
         await db.flush()
 
-    # ── Warehouses ────────────────────────────────────────────────────────────
+    # --- Warehouses ---
+    async def get_warehouses(self, db: AsyncSession, tenant_id: int) -> List[Warehouse]:
+        result = await db.execute(select(Warehouse).where(Warehouse.tenant_id == tenant_id))
+        return result.scalars().all()
 
-    async def get_warehouses(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> Tuple[int, List[Warehouse]]:
-        query = select(Warehouse).where(Warehouse.tenant_id == tenant_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit))
-        return count, list(result.scalars().all())
-
-    async def get_warehouse(self, db: AsyncSession, wh_id: int, tenant_id: int) -> Warehouse:
-        result = await db.execute(select(Warehouse).where(Warehouse.id == wh_id, Warehouse.tenant_id == tenant_id))
+    async def get_warehouse(self, db: AsyncSession, tenant_id: int, warehouse_id: int) -> Warehouse:
+        result = await db.execute(select(Warehouse).where(Warehouse.id == warehouse_id, Warehouse.tenant_id == tenant_id))
         wh = result.scalar_one_or_none()
         if not wh:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found")
@@ -119,31 +117,26 @@ class InventoryService:
         await db.refresh(wh)
         return wh
 
-    async def update_warehouse(self, db: AsyncSession, wh_id: int, tenant_id: int, data: WarehouseUpdate) -> Warehouse:
-        wh = await self.get_warehouse(db, wh_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(wh, field, value)
-        db.add(wh)
+    async def update_warehouse(self, db: AsyncSession, tenant_id: int, warehouse_id: int, data: WarehouseUpdate) -> Warehouse:
+        wh = await self.get_warehouse(db, tenant_id, warehouse_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(wh, k, v)
         await db.flush()
         await db.refresh(wh)
         return wh
 
-    async def delete_warehouse(self, db: AsyncSession, wh_id: int, tenant_id: int) -> None:
-        wh = await self.get_warehouse(db, wh_id, tenant_id)
+    async def delete_warehouse(self, db: AsyncSession, tenant_id: int, warehouse_id: int) -> None:
+        wh = await self.get_warehouse(db, tenant_id, warehouse_id)
         wh.is_active = False
-        db.add(wh)
         await db.flush()
 
-    # ── Locations ─────────────────────────────────────────────────────────────
+    # --- Locations ---
+    async def get_locations(self, db: AsyncSession, tenant_id: int) -> List[Location]:
+        result = await db.execute(select(Location).where(Location.tenant_id == tenant_id))
+        return result.scalars().all()
 
-    async def get_locations(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> Tuple[int, List[Location]]:
-        query = select(Location).where(Location.tenant_id == tenant_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit))
-        return count, list(result.scalars().all())
-
-    async def get_location(self, db: AsyncSession, loc_id: int, tenant_id: int) -> Location:
-        result = await db.execute(select(Location).where(Location.id == loc_id, Location.tenant_id == tenant_id))
+    async def get_location(self, db: AsyncSession, tenant_id: int, location_id: int) -> Location:
+        result = await db.execute(select(Location).where(Location.id == location_id, Location.tenant_id == tenant_id))
         loc = result.scalar_one_or_none()
         if not loc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Location not found")
@@ -156,30 +149,27 @@ class InventoryService:
         await db.refresh(loc)
         return loc
 
-    async def update_location(self, db: AsyncSession, loc_id: int, tenant_id: int, data: LocationUpdate) -> Location:
-        loc = await self.get_location(db, loc_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(loc, field, value)
-        db.add(loc)
+    async def update_location(self, db: AsyncSession, tenant_id: int, location_id: int, data: LocationUpdate) -> Location:
+        loc = await self.get_location(db, tenant_id, location_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(loc, k, v)
         await db.flush()
         await db.refresh(loc)
         return loc
 
-    async def delete_location(self, db: AsyncSession, loc_id: int, tenant_id: int) -> None:
-        loc = await self.get_location(db, loc_id, tenant_id)
+    async def delete_location(self, db: AsyncSession, tenant_id: int, location_id: int) -> None:
+        loc = await self.get_location(db, tenant_id, location_id)
         loc.is_active = False
-        db.add(loc)
         await db.flush()
 
-    # ── Stock Moves ───────────────────────────────────────────────────────────
+    # --- Stock Moves ---
+    async def get_stock_moves(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> List[StockMove]:
+        result = await db.execute(
+            select(StockMove).where(StockMove.tenant_id == tenant_id).offset(skip).limit(limit)
+        )
+        return result.scalars().all()
 
-    async def get_stock_moves(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> Tuple[int, List[StockMove]]:
-        query = select(StockMove).where(StockMove.tenant_id == tenant_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit).order_by(StockMove.created_at.desc()))
-        return count, list(result.scalars().all())
-
-    async def get_stock_move(self, db: AsyncSession, move_id: int, tenant_id: int) -> StockMove:
+    async def get_stock_move(self, db: AsyncSession, tenant_id: int, move_id: int) -> StockMove:
         result = await db.execute(select(StockMove).where(StockMove.id == move_id, StockMove.tenant_id == tenant_id))
         move = result.scalar_one_or_none()
         if not move:
@@ -193,162 +183,158 @@ class InventoryService:
         await db.refresh(move)
         return move
 
-    async def do_stock_move(self, db: AsyncSession, move_id: int, tenant_id: int) -> StockMove:
-        move = await self.get_stock_move(db, move_id, tenant_id)
-        if move.state != MoveState.draft:
+    async def do_stock_move(self, db: AsyncSession, tenant_id: int, move_id: int) -> StockMove:
+        move = await self.get_stock_move(db, tenant_id, move_id)
+        if move.state != StockMoveState.draft:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft moves can be confirmed")
 
-        qty = Decimal(str(move.quantity))
+        # Update source location quant (decrease)
+        if move.source_location_id:
+            src_quant_result = await db.execute(
+                select(StockQuant).where(
+                    StockQuant.product_id == move.product_id,
+                    StockQuant.location_id == move.source_location_id,
+                    StockQuant.lot_id == move.lot_id,
+                    StockQuant.tenant_id == tenant_id,
+                )
+            )
+            src_quant = src_quant_result.scalar_one_or_none()
+            if src_quant:
+                src_quant.quantity = Decimal(str(src_quant.quantity)) - Decimal(str(move.quantity))
+            else:
+                # Allow negative for virtual locations
+                new_quant = StockQuant(
+                    tenant_id=tenant_id,
+                    product_id=move.product_id,
+                    location_id=move.source_location_id,
+                    lot_id=move.lot_id,
+                    quantity=-Decimal(str(move.quantity)),
+                )
+                db.add(new_quant)
 
-        # Deduct from source location
-        if move.from_location_id:
-            await self._update_quant(db, tenant_id, move.product_id, move.from_location_id, move.lot_id, -qty)
+        # Update dest location quant (increase)
+        if move.dest_location_id:
+            dst_quant_result = await db.execute(
+                select(StockQuant).where(
+                    StockQuant.product_id == move.product_id,
+                    StockQuant.location_id == move.dest_location_id,
+                    StockQuant.lot_id == move.lot_id,
+                    StockQuant.tenant_id == tenant_id,
+                )
+            )
+            dst_quant = dst_quant_result.scalar_one_or_none()
+            if dst_quant:
+                dst_quant.quantity = Decimal(str(dst_quant.quantity)) + Decimal(str(move.quantity))
+            else:
+                new_quant = StockQuant(
+                    tenant_id=tenant_id,
+                    product_id=move.product_id,
+                    location_id=move.dest_location_id,
+                    lot_id=move.lot_id,
+                    quantity=Decimal(str(move.quantity)),
+                    unit_cost=move.unit_cost,
+                )
+                db.add(new_quant)
 
-        # Add to destination location
-        if move.to_location_id:
-            await self._update_quant(db, tenant_id, move.product_id, move.to_location_id, move.lot_id, qty)
-
-        move.state = MoveState.done
-        move.quantity_done = qty
+        move.state = StockMoveState.done
         move.done_at = datetime.now(timezone.utc)
-        db.add(move)
         await db.flush()
         await db.refresh(move)
         return move
 
-    async def _update_quant(
-        self, db: AsyncSession, tenant_id: int, product_id: int,
-        location_id: int, lot_id: Optional[int], delta: Decimal
-    ) -> None:
-        result = await db.execute(
+    # --- Stock Overview ---
+    async def get_stock_overview(self, db: AsyncSession, tenant_id: int, warehouse_id: Optional[int] = None) -> List[StockOverviewItem]:
+        products_result = await db.execute(
+            select(Product).where(Product.tenant_id == tenant_id, Product.is_active == True, Product.is_tracked == True)
+        )
+        products = products_result.scalars().all()
+        result = []
+        for product in products:
+            q = select(
+                func.sum(StockQuant.quantity),
+                func.sum(StockQuant.reserved_qty),
+            ).where(StockQuant.product_id == product.id, StockQuant.tenant_id == tenant_id)
+            if warehouse_id:
+                q = q.join(Location, StockQuant.location_id == Location.id).where(Location.warehouse_id == warehouse_id)
+            quant_result = await db.execute(q)
+            row = quant_result.one()
+            total_qty = Decimal(str(row[0] or 0))
+            reserved_qty = Decimal(str(row[1] or 0))
+            available = total_qty - reserved_qty
+            reorder = product.reorder_point
+            result.append(StockOverviewItem(
+                product_id=product.id,
+                product_name=product.name,
+                product_code=product.code,
+                uom=product.uom,
+                total_qty=total_qty,
+                reserved_qty=reserved_qty,
+                available_qty=available,
+                reorder_point=reorder,
+                needs_reorder=bool(reorder and available <= reorder),
+            ))
+        return result
+
+    async def get_product_stock(self, db: AsyncSession, tenant_id: int, product_id: int, warehouse_id: Optional[int] = None) -> List[ProductStockByLocation]:
+        await self.get_product(db, tenant_id, product_id)
+        q = select(StockQuant, Location).join(Location, StockQuant.location_id == Location.id).where(
+            StockQuant.product_id == product_id,
+            StockQuant.tenant_id == tenant_id,
+        )
+        if warehouse_id:
+            q = q.where(Location.warehouse_id == warehouse_id)
+        result_q = await db.execute(q)
+        rows = result_q.all()
+        return [
+            ProductStockByLocation(
+                location_id=quant.location_id,
+                location_name=loc.name,
+                quantity=Decimal(str(quant.quantity)),
+                reserved_qty=Decimal(str(quant.reserved_qty)),
+                lot_id=quant.lot_id,
+            )
+            for quant, loc in rows
+        ]
+
+    async def adjust_inventory(
+        self, db: AsyncSession, tenant_id: int, product_id: int, location_id: int, qty: Decimal, reason: Optional[str] = None
+    ) -> StockMove:
+        # Get current stock
+        quant_result = await db.execute(
             select(StockQuant).where(
                 StockQuant.product_id == product_id,
                 StockQuant.location_id == location_id,
-                StockQuant.lot_id == lot_id,
+                StockQuant.tenant_id == tenant_id,
             )
         )
-        quant = result.scalar_one_or_none()
-        if quant:
-            quant.quantity = Decimal(str(quant.quantity)) + delta
-            db.add(quant)
+        quant = quant_result.scalar_one_or_none()
+        current_qty = Decimal(str(quant.quantity)) if quant else Decimal("0")
+        adjustment = qty - current_qty
+
+        move_type = StockMoveType.adjustment
+        if adjustment >= 0:
+            source_loc = None
+            dest_loc = location_id
+            move_qty = adjustment
         else:
-            quant = StockQuant(
-                tenant_id=tenant_id,
-                product_id=product_id,
-                location_id=location_id,
-                lot_id=lot_id,
-                quantity=delta,
-                reserved_quantity=Decimal("0"),
-            )
-            db.add(quant)
-        await db.flush()
+            source_loc = location_id
+            dest_loc = None
+            move_qty = abs(adjustment)
 
-    async def get_stock_overview(self, db: AsyncSession, tenant_id: int, warehouse_id: Optional[int] = None) -> StockOverviewResponse:
-        query = (
-            select(
-                StockQuant.product_id,
-                Product.name.label("product_name"),
-                Product.sku.label("product_sku"),
-                Product.reorder_point,
-                StockQuant.location_id,
-                Location.name.label("location_name"),
-                StockQuant.lot_id,
-                StockQuant.quantity,
-                StockQuant.reserved_quantity,
-            )
-            .join(Product, Product.id == StockQuant.product_id)
-            .join(Location, Location.id == StockQuant.location_id)
-            .where(StockQuant.tenant_id == tenant_id)
-        )
-        if warehouse_id:
-            query = query.where(Location.warehouse_id == warehouse_id)
-
-        result = await db.execute(query)
-        rows = result.all()
-        items = []
-        for row in rows:
-            qty = Decimal(str(row.quantity))
-            reserved = Decimal(str(row.reserved_quantity))
-            available = qty - reserved
-            reorder_point = Decimal(str(row.reorder_point or 0))
-            items.append(StockQuantResponse(
-                product_id=row.product_id,
-                product_name=row.product_name,
-                product_sku=row.product_sku,
-                location_id=row.location_id,
-                location_name=row.location_name,
-                lot_id=row.lot_id,
-                quantity=qty,
-                reserved_quantity=reserved,
-                available_quantity=available,
-                reorder_alert=available <= reorder_point,
-            ))
-        return StockOverviewResponse(items=items, total=len(items))
-
-    async def get_product_stock(self, db: AsyncSession, product_id: int, tenant_id: int, warehouse_id: Optional[int] = None) -> List[StockQuantResponse]:
-        query = (
-            select(StockQuant, Location, Product)
-            .join(Location, Location.id == StockQuant.location_id)
-            .join(Product, Product.id == StockQuant.product_id)
-            .where(StockQuant.product_id == product_id, StockQuant.tenant_id == tenant_id)
-        )
-        if warehouse_id:
-            query = query.where(Location.warehouse_id == warehouse_id)
-        result = await db.execute(query)
-        rows = result.all()
-        items = []
-        for quant, location, product in rows:
-            qty = Decimal(str(quant.quantity))
-            reserved = Decimal(str(quant.reserved_quantity))
-            available = qty - reserved
-            items.append(StockQuantResponse(
-                product_id=quant.product_id,
-                product_name=product.name,
-                product_sku=product.sku,
-                location_id=quant.location_id,
-                location_name=location.name,
-                lot_id=quant.lot_id,
-                quantity=qty,
-                reserved_quantity=reserved,
-                available_quantity=available,
-                reorder_alert=available <= Decimal(str(product.reorder_point or 0)),
-            ))
-        return items
-
-    async def adjust_inventory(self, db: AsyncSession, tenant_id: int, data: InventoryAdjustment) -> StockMove:
         move = StockMove(
             tenant_id=tenant_id,
-            product_id=data.product_id,
-            lot_id=data.lot_id,
-            type=MoveType.adjustment,
-            from_location_id=None,
-            to_location_id=data.location_id if data.quantity > 0 else None,
-            from_location_id_adj=data.location_id if data.quantity < 0 else None,
-            quantity=abs(data.quantity),
-            reason=data.reason,
+            product_id=product_id,
+            source_location_id=source_loc,
+            dest_location_id=dest_loc,
+            quantity=move_qty,
+            state=StockMoveState.draft,
+            move_type=move_type,
+            notes=reason or "Inventory adjustment",
+            name=f"ADJ/{product_id}/{location_id}",
         )
-        # Simpler approach
-        move2 = StockMove(
-            tenant_id=tenant_id,
-            product_id=data.product_id,
-            lot_id=data.lot_id,
-            type=MoveType.adjustment,
-            to_location_id=data.location_id if data.quantity >= 0 else None,
-            from_location_id=data.location_id if data.quantity < 0 else None,
-            quantity=abs(data.quantity),
-            reason=data.reason,
-            state=MoveState.draft,
-        )
-        db.add(move2)
+        db.add(move)
         await db.flush()
-        await self._update_quant(db, tenant_id, data.product_id, data.location_id, data.lot_id, data.quantity)
-        move2.state = MoveState.done
-        move2.quantity_done = abs(data.quantity)
-        move2.done_at = datetime.now(timezone.utc)
-        db.add(move2)
-        await db.flush()
-        await db.refresh(move2)
-        return move2
+        return await self.do_stock_move(db, tenant_id, move.id)
 
 
 inventory_service = InventoryService()

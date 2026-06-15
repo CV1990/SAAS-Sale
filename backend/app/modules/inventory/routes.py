@@ -1,6 +1,8 @@
-from typing import Optional, List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from decimal import Decimal
+
 from app.core.database import get_db
 from app.core.dependencies import get_current_active_user
 from app.modules.inventory.schemas import (
@@ -9,272 +11,176 @@ from app.modules.inventory.schemas import (
     WarehouseCreate, WarehouseUpdate, WarehouseResponse,
     LocationCreate, LocationUpdate, LocationResponse,
     StockMoveCreate, StockMoveResponse,
-    StockOverviewResponse, StockQuantResponse,
-    InventoryAdjustment,
+    LotCreate, LotResponse,
+    StockOverviewItem, ProductStockByLocation,
+    InventoryAdjustment, AdjustmentResponse,
 )
 from app.modules.inventory.service import inventory_service
-from app.modules.crm.schemas import PaginatedResponse
 
-router = APIRouter(prefix="/inventory", tags=["inventory"])
+router = APIRouter(prefix="/inventory", tags=["Inventory"])
 
 
-# ── Product Categories ─────────────────────────────────────────────────────────
-
-@router.get("/categories", response_model=PaginatedResponse[ProductCategoryResponse])
-async def list_categories(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    total, items = await inventory_service.get_categories(db, current_user.tenant_id, skip, limit)
-    return PaginatedResponse(total=total, skip=skip, limit=limit, items=items)
+# --- Product Categories ---
+@router.get("/categories", response_model=List[ProductCategoryResponse])
+async def list_categories(db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_categories(db, current_user.tenant_id)
 
 
 @router.post("/categories", response_model=ProductCategoryResponse, status_code=status.HTTP_201_CREATED)
-async def create_category(
-    data: ProductCategoryCreate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
+async def create_category(data: ProductCategoryCreate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
     return await inventory_service.create_category(db, current_user.tenant_id, data)
 
 
 @router.get("/categories/{cat_id}", response_model=ProductCategoryResponse)
-async def get_category(
-    cat_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.get_category(db, cat_id, current_user.tenant_id)
+async def get_category(cat_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_category(db, current_user.tenant_id, cat_id)
 
 
 @router.put("/categories/{cat_id}", response_model=ProductCategoryResponse)
-async def update_category(
-    cat_id: int,
-    data: ProductCategoryUpdate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.update_category(db, cat_id, current_user.tenant_id, data)
+async def update_category(cat_id: int, data: ProductCategoryUpdate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.update_category(db, current_user.tenant_id, cat_id, data)
 
 
 @router.delete("/categories/{cat_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_category(
-    cat_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await inventory_service.delete_category(db, cat_id, current_user.tenant_id)
+async def delete_category(cat_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    await inventory_service.delete_category(db, current_user.tenant_id, cat_id)
 
 
-# ── Products ──────────────────────────────────────────────────────────────────
-
-@router.get("/products", response_model=PaginatedResponse[ProductResponse])
+# --- Products ---
+@router.get("/products", response_model=List[ProductResponse])
 async def list_products(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
-    search: Optional[str] = Query(None),
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
+    skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
+    db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user),
 ):
-    total, items = await inventory_service.get_products(db, current_user.tenant_id, skip, limit, search)
-    return PaginatedResponse(total=total, skip=skip, limit=limit, items=items)
+    products = await inventory_service.get_products(db, current_user.tenant_id, skip, limit)
+    return [ProductResponse.model_validate(p) for p in products]
 
 
 @router.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-async def create_product(
-    data: ProductCreate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.create_product(db, current_user.tenant_id, data)
+async def create_product(data: ProductCreate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    product = await inventory_service.create_product(db, current_user.tenant_id, data)
+    return ProductResponse.model_validate(product)
 
 
 @router.get("/products/{product_id}", response_model=ProductResponse)
-async def get_product(
-    product_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.get_product(db, product_id, current_user.tenant_id)
+async def get_product(product_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    product = await inventory_service.get_product(db, current_user.tenant_id, product_id)
+    return ProductResponse.model_validate(product)
 
 
 @router.put("/products/{product_id}", response_model=ProductResponse)
-async def update_product(
-    product_id: int,
-    data: ProductUpdate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.update_product(db, product_id, current_user.tenant_id, data)
+async def update_product(product_id: int, data: ProductUpdate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    product = await inventory_service.update_product(db, current_user.tenant_id, product_id, data)
+    return ProductResponse.model_validate(product)
 
 
 @router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_product(
-    product_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await inventory_service.delete_product(db, product_id, current_user.tenant_id)
+async def delete_product(product_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    await inventory_service.delete_product(db, current_user.tenant_id, product_id)
 
 
-@router.get("/products/{product_id}/stock", response_model=List[StockQuantResponse])
-async def get_product_stock(
+@router.get("/products/{product_id}/stock", response_model=List[ProductStockByLocation])
+async def product_stock(
     product_id: int,
     warehouse_id: Optional[int] = Query(None),
-    current_user=Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.get_product_stock(db, product_id, current_user.tenant_id, warehouse_id)
-
-
-# ── Warehouses ────────────────────────────────────────────────────────────────
-
-@router.get("/warehouses", response_model=PaginatedResponse[WarehouseResponse])
-async def list_warehouses(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
     current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    total, items = await inventory_service.get_warehouses(db, current_user.tenant_id, skip, limit)
-    return PaginatedResponse(total=total, skip=skip, limit=limit, items=items)
+    return await inventory_service.get_product_stock(db, current_user.tenant_id, product_id, warehouse_id)
+
+
+# --- Warehouses ---
+@router.get("/warehouses", response_model=List[WarehouseResponse])
+async def list_warehouses(db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_warehouses(db, current_user.tenant_id)
 
 
 @router.post("/warehouses", response_model=WarehouseResponse, status_code=status.HTTP_201_CREATED)
-async def create_warehouse(
-    data: WarehouseCreate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
+async def create_warehouse(data: WarehouseCreate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
     return await inventory_service.create_warehouse(db, current_user.tenant_id, data)
 
 
-@router.get("/warehouses/{wh_id}", response_model=WarehouseResponse)
-async def get_warehouse(
-    wh_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.get_warehouse(db, wh_id, current_user.tenant_id)
+@router.get("/warehouses/{warehouse_id}", response_model=WarehouseResponse)
+async def get_warehouse(warehouse_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_warehouse(db, current_user.tenant_id, warehouse_id)
 
 
-@router.put("/warehouses/{wh_id}", response_model=WarehouseResponse)
-async def update_warehouse(
-    wh_id: int,
-    data: WarehouseUpdate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.update_warehouse(db, wh_id, current_user.tenant_id, data)
+@router.put("/warehouses/{warehouse_id}", response_model=WarehouseResponse)
+async def update_warehouse(warehouse_id: int, data: WarehouseUpdate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.update_warehouse(db, current_user.tenant_id, warehouse_id, data)
 
 
-@router.delete("/warehouses/{wh_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_warehouse(
-    wh_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await inventory_service.delete_warehouse(db, wh_id, current_user.tenant_id)
+@router.delete("/warehouses/{warehouse_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_warehouse(warehouse_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    await inventory_service.delete_warehouse(db, current_user.tenant_id, warehouse_id)
 
 
-# ── Locations ─────────────────────────────────────────────────────────────────
-
-@router.get("/locations", response_model=PaginatedResponse[LocationResponse])
-async def list_locations(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    total, items = await inventory_service.get_locations(db, current_user.tenant_id, skip, limit)
-    return PaginatedResponse(total=total, skip=skip, limit=limit, items=items)
+# --- Locations ---
+@router.get("/locations", response_model=List[LocationResponse])
+async def list_locations(db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_locations(db, current_user.tenant_id)
 
 
 @router.post("/locations", response_model=LocationResponse, status_code=status.HTTP_201_CREATED)
-async def create_location(
-    data: LocationCreate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
+async def create_location(data: LocationCreate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
     return await inventory_service.create_location(db, current_user.tenant_id, data)
 
 
-@router.get("/locations/{loc_id}", response_model=LocationResponse)
-async def get_location(
-    loc_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.get_location(db, loc_id, current_user.tenant_id)
+@router.get("/locations/{location_id}", response_model=LocationResponse)
+async def get_location(location_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.get_location(db, current_user.tenant_id, location_id)
 
 
-@router.put("/locations/{loc_id}", response_model=LocationResponse)
-async def update_location(
-    loc_id: int,
-    data: LocationUpdate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.update_location(db, loc_id, current_user.tenant_id, data)
+@router.put("/locations/{location_id}", response_model=LocationResponse)
+async def update_location(location_id: int, data: LocationUpdate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return await inventory_service.update_location(db, current_user.tenant_id, location_id, data)
 
 
-@router.delete("/locations/{loc_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_location(
-    loc_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await inventory_service.delete_location(db, loc_id, current_user.tenant_id)
+@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_location(location_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    await inventory_service.delete_location(db, current_user.tenant_id, location_id)
 
 
-# ── Stock Moves ───────────────────────────────────────────────────────────────
-
-@router.get("/stock-moves", response_model=PaginatedResponse[StockMoveResponse])
+# --- Stock Moves ---
+@router.get("/stock-moves", response_model=List[StockMoveResponse])
 async def list_stock_moves(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
+    skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
+    db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user),
 ):
-    total, items = await inventory_service.get_stock_moves(db, current_user.tenant_id, skip, limit)
-    return PaginatedResponse(total=total, skip=skip, limit=limit, items=items)
+    moves = await inventory_service.get_stock_moves(db, current_user.tenant_id, skip, limit)
+    return [StockMoveResponse.model_validate(m) for m in moves]
 
 
 @router.post("/stock-moves", response_model=StockMoveResponse, status_code=status.HTTP_201_CREATED)
-async def create_stock_move(
-    data: StockMoveCreate,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.create_stock_move(db, current_user.tenant_id, data)
+async def create_stock_move(data: StockMoveCreate, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    move = await inventory_service.create_stock_move(db, current_user.tenant_id, data)
+    return StockMoveResponse.model_validate(move)
 
 
 @router.post("/stock-moves/{move_id}/confirm", response_model=StockMoveResponse)
-async def confirm_stock_move(
-    move_id: int,
-    current_user=Depends(get_current_active_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await inventory_service.do_stock_move(db, move_id, current_user.tenant_id)
+async def confirm_stock_move(move_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    move = await inventory_service.do_stock_move(db, current_user.tenant_id, move_id)
+    return StockMoveResponse.model_validate(move)
 
 
-# ── Stock Overview & Adjustments ──────────────────────────────────────────────
-
-@router.get("/stock-overview", response_model=StockOverviewResponse)
+# --- Stock Overview ---
+@router.get("/stock-overview", response_model=List[StockOverviewItem])
 async def stock_overview(
     warehouse_id: Optional[int] = Query(None),
-    current_user=Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_active_user),
 ):
     return await inventory_service.get_stock_overview(db, current_user.tenant_id, warehouse_id)
 
 
+# --- Inventory Adjustment ---
 @router.post("/adjust", response_model=StockMoveResponse)
 async def adjust_inventory(
     data: InventoryAdjustment,
-    current_user=Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_active_user),
 ):
-    return await inventory_service.adjust_inventory(db, current_user.tenant_id, data)
+    move = await inventory_service.adjust_inventory(
+        db, current_user.tenant_id, data.product_id, data.location_id, data.qty, data.reason
+    )
+    return StockMoveResponse.model_validate(move)

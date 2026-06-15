@@ -20,7 +20,6 @@ from app.modules.erp.purchase.models import Supplier, PurchaseOrder, PurchaseOrd
 from app.modules.inventory.models import ProductCategory, Product, Warehouse, Location, StockMove, StockQuant, Lot  # noqa
 from app.modules.sales.models import PriceList, PriceListItem, Customer, SalesOrder, SalesOrderLine, Shipment  # noqa
 from app.modules.promotions.models import Promotion, PromotionCondition, PromotionDiscount, PromotionRegion, PromotionApplication  # noqa
-from app.modules.sap.models import SAPSyncLog, SAPMapping  # noqa
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("+asyncpg", ""))
