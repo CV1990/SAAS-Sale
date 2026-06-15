@@ -1,86 +1,91 @@
-from datetime import datetime, timezone
+from typing import Optional, List
+from datetime import datetime, timezone, date
 from decimal import Decimal
-from typing import Optional, List, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_, extract
+from sqlalchemy import select, func, extract, or_
 from fastapi import HTTPException, status
+
 from app.modules.sales.models import (
     Customer, PriceList, PriceListItem, SalesOrder, SalesOrderLine, Shipment,
-    OrderState, ShipmentStatus, CustomerSegment
+    OrderState, ShipmentStatus, CustomerSegment,
 )
 from app.modules.sales.schemas import (
-    CustomerCreate, CustomerUpdate, CustomerFilter,
+    CustomerCreate, CustomerUpdate,
     PriceListCreate, PriceListUpdate,
-    SalesOrderCreate, SalesOrderUpdate, SalesOrderFilter,
+    SalesOrderCreate, SalesOrderUpdate,
     ShipOrderRequest,
-    DashboardStats, MonthlyRevenue, RegionSales, PriceCalculation,
+    DashboardStats, MonthlyRevenue, RegionalSales,
+    PriceCalculation,
 )
 
 
 class SalesService:
-    # ── Customers ─────────────────────────────────────────────────────────────
 
+    # --- Customers ---
     async def get_customers(
         self, db: AsyncSession, tenant_id: int,
-        filters: Optional[CustomerFilter] = None,
-        skip: int = 0, limit: int = 100
-    ) -> Tuple[int, List[Customer]]:
-        query = select(Customer).where(Customer.tenant_id == tenant_id)
-        if filters:
-            if filters.segment:
-                query = query.where(Customer.segment == filters.segment)
-            if filters.region:
-                query = query.where(Customer.region == filters.region)
-            if filters.assigned_to:
-                query = query.where(Customer.assigned_to == filters.assigned_to)
-            if filters.search:
-                term = f"%{filters.search}%"
-                query = query.where(or_(
-                    Customer.name.ilike(term),
-                    Customer.email.ilike(term),
-                ))
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit).order_by(Customer.name))
-        return count, list(result.scalars().all())
+        segment: Optional[CustomerSegment] = None,
+        region: Optional[str] = None,
+        assigned_to: Optional[int] = None,
+        search: Optional[str] = None,
+        skip: int = 0, limit: int = 100,
+    ) -> tuple[List[Customer], int]:
+        q = select(Customer).where(Customer.tenant_id == tenant_id)
+        if segment:
+            q = q.where(Customer.segment == segment)
+        if region:
+            q = q.where(Customer.region == region)
+        if assigned_to:
+            q = q.where(Customer.assigned_to == assigned_to)
+        if search:
+            s = f"%{search}%"
+            q = q.where(or_(Customer.name.ilike(s), Customer.email.ilike(s), Customer.code.ilike(s)))
+        count_q = select(func.count()).select_from(q.subquery())
+        total = (await db.execute(count_q)).scalar_one()
+        result = await db.execute(q.offset(skip).limit(limit))
+        return result.scalars().all(), total
 
-    async def get_customer(self, db: AsyncSession, customer_id: int, tenant_id: int) -> Customer:
+    async def get_customer(self, db: AsyncSession, tenant_id: int, customer_id: int) -> Customer:
         result = await db.execute(select(Customer).where(Customer.id == customer_id, Customer.tenant_id == tenant_id))
-        cust = result.scalar_one_or_none()
-        if not cust:
+        customer = result.scalar_one_or_none()
+        if not customer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
-        return cust
+        return customer
 
     async def create_customer(self, db: AsyncSession, tenant_id: int, data: CustomerCreate) -> Customer:
-        cust = Customer(tenant_id=tenant_id, **data.model_dump())
-        db.add(cust)
+        if not data.code:
+            count_result = await db.execute(select(func.count()).select_from(Customer).where(Customer.tenant_id == tenant_id))
+            count = count_result.scalar_one()
+            code = f"CUST-{tenant_id:04d}-{(count + 1):05d}"
+        else:
+            code = data.code
+        customer_data = data.model_dump()
+        customer_data["code"] = code
+        customer = Customer(tenant_id=tenant_id, **customer_data)
+        db.add(customer)
         await db.flush()
-        await db.refresh(cust)
-        return cust
+        await db.refresh(customer)
+        return customer
 
-    async def update_customer(self, db: AsyncSession, customer_id: int, tenant_id: int, data: CustomerUpdate) -> Customer:
-        cust = await self.get_customer(db, customer_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(cust, field, value)
-        db.add(cust)
+    async def update_customer(self, db: AsyncSession, tenant_id: int, customer_id: int, data: CustomerUpdate) -> Customer:
+        customer = await self.get_customer(db, tenant_id, customer_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(customer, k, v)
         await db.flush()
-        await db.refresh(cust)
-        return cust
+        await db.refresh(customer)
+        return customer
 
-    async def delete_customer(self, db: AsyncSession, customer_id: int, tenant_id: int) -> None:
-        cust = await self.get_customer(db, customer_id, tenant_id)
-        cust.is_active = False
-        db.add(cust)
+    async def delete_customer(self, db: AsyncSession, tenant_id: int, customer_id: int) -> None:
+        customer = await self.get_customer(db, tenant_id, customer_id)
+        customer.is_active = False
         await db.flush()
 
-    # ── Price Lists ───────────────────────────────────────────────────────────
+    # --- Price Lists ---
+    async def get_price_lists(self, db: AsyncSession, tenant_id: int) -> List[PriceList]:
+        result = await db.execute(select(PriceList).where(PriceList.tenant_id == tenant_id))
+        return result.scalars().all()
 
-    async def get_price_lists(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> Tuple[int, List[PriceList]]:
-        query = select(PriceList).where(PriceList.tenant_id == tenant_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit))
-        return count, list(result.scalars().all())
-
-    async def get_price_list(self, db: AsyncSession, pl_id: int, tenant_id: int) -> PriceList:
+    async def get_price_list(self, db: AsyncSession, tenant_id: int, pl_id: int) -> PriceList:
         result = await db.execute(select(PriceList).where(PriceList.id == pl_id, PriceList.tenant_id == tenant_id))
         pl = result.scalar_one_or_none()
         if not pl:
@@ -88,125 +93,58 @@ class SalesService:
         return pl
 
     async def create_price_list(self, db: AsyncSession, tenant_id: int, data: PriceListCreate) -> PriceList:
-        items_data = data.model_dump(exclude={"items"})
-        pl = PriceList(tenant_id=tenant_id, **items_data)
-        if data.items:
-            for item_data in data.items:
-                item = PriceListItem(**item_data.model_dump())
-                pl.items.append(item)
+        items_data = data.items
+        pl_data = data.model_dump(exclude={"items"})
+        pl = PriceList(tenant_id=tenant_id, **pl_data)
         db.add(pl)
+        await db.flush()
+        for item_data in items_data:
+            item = PriceListItem(price_list_id=pl.id, **item_data.model_dump())
+            db.add(item)
         await db.flush()
         await db.refresh(pl)
         return pl
 
-    async def update_price_list(self, db: AsyncSession, pl_id: int, tenant_id: int, data: PriceListUpdate) -> PriceList:
-        pl = await self.get_price_list(db, pl_id, tenant_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(pl, field, value)
-        db.add(pl)
+    async def update_price_list(self, db: AsyncSession, tenant_id: int, pl_id: int, data: PriceListUpdate) -> PriceList:
+        pl = await self.get_price_list(db, tenant_id, pl_id)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(pl, k, v)
         await db.flush()
         await db.refresh(pl)
         return pl
 
-    async def delete_price_list(self, db: AsyncSession, pl_id: int, tenant_id: int) -> None:
-        pl = await self.get_price_list(db, pl_id, tenant_id)
+    async def delete_price_list(self, db: AsyncSession, tenant_id: int, pl_id: int) -> None:
+        pl = await self.get_price_list(db, tenant_id, pl_id)
         pl.is_active = False
-        db.add(pl)
         await db.flush()
 
-    async def apply_price_list(self, db: AsyncSession, customer_id: int, product_id: int, qty: Decimal, tenant_id: int) -> PriceCalculation:
-        cust = await self.get_customer(db, customer_id, tenant_id)
-        # Get base product price
-        from app.modules.inventory.models import Product
-        result = await db.execute(select(Product).where(Product.id == product_id, Product.tenant_id == tenant_id))
-        product = result.scalar_one_or_none()
-        if not product:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
-
-        base_price = Decimal(str(product.sale_price or 0))
-        discount_percent = Decimal("0")
-        price_list_name = None
-
-        if cust.price_list_id:
-            pl_result = await db.execute(
-                select(PriceListItem).where(
-                    PriceListItem.price_list_id == cust.price_list_id,
-                    PriceListItem.product_id == product_id,
-                    PriceListItem.min_qty <= qty,
-                )
-                .order_by(PriceListItem.min_qty.desc())
-                .limit(1)
-            )
-            item = pl_result.scalar_one_or_none()
-            if item:
-                if item.price:
-                    base_price = Decimal(str(item.price))
-                discount_percent = Decimal(str(item.discount_percent or 0))
-                pl_result2 = await db.execute(select(PriceList).where(PriceList.id == cust.price_list_id))
-                pl = pl_result2.scalar_one_or_none()
-                if pl:
-                    price_list_name = pl.name
-
-        final_price = base_price * (1 - discount_percent / 100)
-        return PriceCalculation(
-            product_id=product_id,
-            customer_id=customer_id,
-            quantity=qty,
-            base_price=base_price,
-            discount_percent=discount_percent,
-            final_price=final_price,
-            price_list_name=price_list_name,
-        )
-
-    # ── Sales Orders ──────────────────────────────────────────────────────────
-
-    def _generate_so_number(self, tenant_id: int, count: int) -> str:
-        return f"SO-{tenant_id:04d}-{count + 1:06d}"
-
-    def _compute_so_totals(self, order: SalesOrder) -> None:
-        subtotal = Decimal("0")
-        discount_total = Decimal("0")
-        tax_amount = Decimal("0")
-        for line in order.lines:
-            qty = Decimal(str(line.quantity))
-            price = Decimal(str(line.unit_price))
-            disc_pct = Decimal(str(line.discount_percent)) / 100
-            tax_rate = Decimal(str(line.tax_rate)) / 100
-            line_subtotal = qty * price
-            line_discount = line_subtotal * disc_pct
-            line_after_disc = line_subtotal - line_discount
-            line_tax = line_after_disc * tax_rate
-            line.subtotal = line_after_disc + line_tax
-            subtotal += line_subtotal
-            discount_total += line_discount
-            tax_amount += line_tax
-        order.subtotal = subtotal
-        order.discount_amount = discount_total
-        order.tax_amount = tax_amount
-        order.total = subtotal - discount_total + tax_amount
-
+    # --- Sales Orders ---
     async def get_orders(
         self, db: AsyncSession, tenant_id: int,
-        filters: Optional[SalesOrderFilter] = None,
-        skip: int = 0, limit: int = 50
-    ) -> Tuple[int, List[SalesOrder]]:
-        query = select(SalesOrder).where(SalesOrder.tenant_id == tenant_id)
-        if filters:
-            if filters.state:
-                query = query.where(SalesOrder.state == filters.state)
-            if filters.region:
-                query = query.where(SalesOrder.region == filters.region)
-            if filters.customer_id:
-                query = query.where(SalesOrder.customer_id == filters.customer_id)
-            if filters.date_from:
-                query = query.where(SalesOrder.date >= filters.date_from)
-            if filters.date_to:
-                query = query.where(SalesOrder.date <= filters.date_to)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit).order_by(SalesOrder.created_at.desc()))
-        return count, list(result.scalars().all())
+        state: Optional[OrderState] = None,
+        region: Optional[str] = None,
+        customer_id: Optional[int] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        skip: int = 0, limit: int = 100,
+    ) -> tuple[List[SalesOrder], int]:
+        q = select(SalesOrder).where(SalesOrder.tenant_id == tenant_id)
+        if state:
+            q = q.where(SalesOrder.state == state)
+        if region:
+            q = q.where(SalesOrder.region == region)
+        if customer_id:
+            q = q.where(SalesOrder.customer_id == customer_id)
+        if date_from:
+            q = q.where(SalesOrder.order_date >= date_from)
+        if date_to:
+            q = q.where(SalesOrder.order_date <= date_to)
+        count_q = select(func.count()).select_from(q.subquery())
+        total = (await db.execute(count_q)).scalar_one()
+        result = await db.execute(q.offset(skip).limit(limit))
+        return result.scalars().all(), total
 
-    async def get_order(self, db: AsyncSession, order_id: int, tenant_id: int) -> SalesOrder:
+    async def get_order(self, db: AsyncSession, tenant_id: int, order_id: int) -> SalesOrder:
         result = await db.execute(select(SalesOrder).where(SalesOrder.id == order_id, SalesOrder.tenant_id == tenant_id))
         order = result.scalar_one_or_none()
         if not order:
@@ -214,173 +152,216 @@ class SalesService:
         return order
 
     async def create_order(self, db: AsyncSession, tenant_id: int, data: SalesOrderCreate) -> SalesOrder:
-        count = (await db.execute(select(func.count(SalesOrder.id)).where(SalesOrder.tenant_id == tenant_id))).scalar_one()
-        number = self._generate_so_number(tenant_id, count)
-        lines_data = data.model_dump(exclude={"lines"})
-        order = SalesOrder(tenant_id=tenant_id, number=number, **lines_data)
-        for line_data in data.lines:
-            line = SalesOrderLine(**line_data.model_dump())
-            order.lines.append(line)
-        self._compute_so_totals(order)
+        lines_data = data.lines
+        order_data = data.model_dump(exclude={"lines"})
+        # Generate order number
+        count_result = await db.execute(select(func.count()).select_from(SalesOrder).where(SalesOrder.tenant_id == tenant_id))
+        count = count_result.scalar_one()
+        order_number = f"SO-{tenant_id:04d}-{(count + 1):06d}"
+        order = SalesOrder(tenant_id=tenant_id, number=order_number, **order_data)
         db.add(order)
+        await db.flush()
+        subtotal = Decimal("0")
+        discount_amount = Decimal("0")
+        tax_amount = Decimal("0")
+        for line_data in lines_data:
+            qty = Decimal(str(line_data.quantity))
+            price = Decimal(str(line_data.unit_price))
+            disc = Decimal(str(line_data.discount_percent))
+            tax = Decimal(str(line_data.tax_rate))
+            line_sub = qty * price
+            disc_amt = line_sub * disc / 100
+            line_after_disc = line_sub - disc_amt
+            line_tax = line_after_disc * tax / 100
+            line = SalesOrderLine(order_id=order.id, subtotal=line_after_disc, **line_data.model_dump())
+            db.add(line)
+            subtotal += line_sub
+            discount_amount += disc_amt
+            tax_amount += line_tax
+        order.subtotal = subtotal
+        order.discount_amount = discount_amount
+        order.tax_amount = tax_amount
+        order.total = subtotal - discount_amount + tax_amount
         await db.flush()
         await db.refresh(order)
         return order
 
-    async def update_order(self, db: AsyncSession, order_id: int, tenant_id: int, data: SalesOrderUpdate) -> SalesOrder:
-        order = await self.get_order(db, order_id, tenant_id)
+    async def update_order(self, db: AsyncSession, tenant_id: int, order_id: int, data: SalesOrderUpdate) -> SalesOrder:
+        order = await self.get_order(db, tenant_id, order_id)
         if order.state not in (OrderState.draft,):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be edited")
-        update_data = data.model_dump(exclude_unset=True)
-        for field, value in update_data.items():
-            setattr(order, field, value)
-        db.add(order)
+        for k, v in data.model_dump(exclude_none=True).items():
+            setattr(order, k, v)
         await db.flush()
         await db.refresh(order)
         return order
 
-    async def confirm_order(self, db: AsyncSession, order_id: int, tenant_id: int) -> SalesOrder:
-        order = await self.get_order(db, order_id, tenant_id)
+    async def delete_order(self, db: AsyncSession, tenant_id: int, order_id: int) -> None:
+        order = await self.get_order(db, tenant_id, order_id)
+        if order.state not in (OrderState.draft, OrderState.cancelled):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete a confirmed order")
+        order.is_active = False
+        await db.flush()
+
+    async def confirm_order(self, db: AsyncSession, tenant_id: int, order_id: int) -> SalesOrder:
+        order = await self.get_order(db, tenant_id, order_id)
         if order.state != OrderState.draft:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be confirmed")
         order.state = OrderState.confirmed
-        db.add(order)
+        order.confirmed_at = datetime.now(timezone.utc)
         await db.flush()
         await db.refresh(order)
         return order
 
-    async def delete_order(self, db: AsyncSession, order_id: int, tenant_id: int) -> None:
-        order = await self.get_order(db, order_id, tenant_id)
-        if order.state not in (OrderState.draft,):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be deleted")
-        order.is_active = False
-        order.state = OrderState.cancelled
-        db.add(order)
-        await db.flush()
-
-    async def ship_order(self, db: AsyncSession, order_id: int, tenant_id: int, data: ShipOrderRequest) -> Shipment:
-        order = await self.get_order(db, order_id, tenant_id)
+    async def ship_order(self, db: AsyncSession, tenant_id: int, order_id: int, data: ShipOrderRequest) -> Shipment:
+        order = await self.get_order(db, tenant_id, order_id)
         if order.state not in (OrderState.confirmed, OrderState.processing):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order must be confirmed before shipping")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order must be confirmed to ship")
+        # Generate shipment number
+        count_result = await db.execute(select(func.count()).select_from(Shipment).where(Shipment.tenant_id == tenant_id))
+        count = count_result.scalar_one()
+        ship_number = f"SHIP-{tenant_id:04d}-{(count + 1):06d}"
         shipment = Shipment(
             tenant_id=tenant_id,
             order_id=order_id,
-            ship_date=data.ship_date,
-            tracking_number=data.tracking_number,
-            carrier=data.carrier,
+            number=ship_number,
             status=ShipmentStatus.in_transit,
+            carrier=data.carrier,
+            tracking_number=data.tracking_number,
+            ship_date=data.ship_date or date.today(),
             estimated_delivery=data.estimated_delivery,
-            shipping_address=data.shipping_address,
+            shipping_address=data.shipping_address or order.shipping_address,
             notes=data.notes,
         )
         db.add(shipment)
         order.state = OrderState.shipped
-        db.add(order)
         await db.flush()
         await db.refresh(shipment)
         return shipment
 
-    # ── Shipments ─────────────────────────────────────────────────────────────
+    async def get_shipments(self, db: AsyncSession, tenant_id: int, skip: int = 0, limit: int = 100) -> List[Shipment]:
+        result = await db.execute(
+            select(Shipment).where(Shipment.tenant_id == tenant_id).offset(skip).limit(limit)
+        )
+        return result.scalars().all()
 
-    async def get_shipments(self, db: AsyncSession, tenant_id: int, order_id: Optional[int] = None, skip: int = 0, limit: int = 50) -> Tuple[int, List[Shipment]]:
-        query = select(Shipment).where(Shipment.tenant_id == tenant_id)
-        if order_id:
-            query = query.where(Shipment.order_id == order_id)
-        count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit).order_by(Shipment.ship_date.desc()))
-        return count, list(result.scalars().all())
-
-    async def get_shipment(self, db: AsyncSession, shipment_id: int, tenant_id: int) -> Shipment:
+    async def get_shipment(self, db: AsyncSession, tenant_id: int, shipment_id: int) -> Shipment:
         result = await db.execute(select(Shipment).where(Shipment.id == shipment_id, Shipment.tenant_id == tenant_id))
         shipment = result.scalar_one_or_none()
         if not shipment:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found")
         return shipment
 
-    # ── Dashboard ─────────────────────────────────────────────────────────────
-
     async def get_dashboard_stats(self, db: AsyncSession, tenant_id: int) -> DashboardStats:
-        # Total revenue (confirmed+ orders)
-        rev_result = await db.execute(
-            select(func.coalesce(func.sum(SalesOrder.total), 0)).where(
+        # Total revenue and orders
+        revenue_result = await db.execute(
+            select(func.sum(SalesOrder.total), func.count()).where(
                 SalesOrder.tenant_id == tenant_id,
-                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
+                SalesOrder.state.in_([OrderState.confirmed, OrderState.processing, OrderState.shipped, OrderState.delivered]),
             )
         )
-        total_revenue = Decimal(str(rev_result.scalar_one()))
+        row = revenue_result.one()
+        total_revenue = Decimal(str(row[0] or 0))
+        total_orders = row[1] or 0
+        avg_order_value = total_revenue / total_orders if total_orders > 0 else Decimal("0")
 
-        # Orders count
-        orders_result = await db.execute(
-            select(func.count(SalesOrder.id)).where(SalesOrder.tenant_id == tenant_id)
-        )
-        orders_count = orders_result.scalar_one()
-
-        # Customers count
+        # Total customers
         cust_result = await db.execute(
-            select(func.count(Customer.id)).where(Customer.tenant_id == tenant_id, Customer.is_active == True)
+            select(func.count()).select_from(Customer).where(Customer.tenant_id == tenant_id, Customer.is_active == True)
         )
-        customers_count = cust_result.scalar_one()
+        total_customers = cust_result.scalar_one()
 
-        avg_order_value = total_revenue / orders_count if orders_count > 0 else Decimal("0")
-
-        # Monthly revenue for last 12 months
+        # Monthly revenue last 12 months
         monthly_result = await db.execute(
             select(
-                extract("year", SalesOrder.created_at).label("year"),
-                extract("month", SalesOrder.created_at).label("month"),
-                func.coalesce(func.sum(SalesOrder.total), 0).label("revenue"),
-                func.count(SalesOrder.id).label("count"),
-            )
-            .where(
+                extract("year", SalesOrder.order_date).label("year"),
+                extract("month", SalesOrder.order_date).label("month"),
+                func.sum(SalesOrder.total).label("revenue"),
+                func.count().label("count"),
+            ).where(
                 SalesOrder.tenant_id == tenant_id,
-                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
-            )
-            .group_by("year", "month")
-            .order_by("year", "month")
-            .limit(12)
+                SalesOrder.state.in_([OrderState.confirmed, OrderState.processing, OrderState.shipped, OrderState.delivered]),
+            ).group_by("year", "month").order_by("year", "month")
         )
         monthly_rows = monthly_result.all()
         monthly_revenue = [
             MonthlyRevenue(
-                month=f"{int(row.year)}-{int(row.month):02d}",
-                revenue=Decimal(str(row.revenue)),
-                orders_count=row.count,
+                month=f"{int(r.year)}-{int(r.month):02d}",
+                revenue=Decimal(str(r.revenue or 0)),
+                orders_count=r.count,
             )
-            for row in monthly_rows
+            for r in monthly_rows
         ]
 
         return DashboardStats(
             total_revenue=total_revenue,
-            total_orders=orders_count,
-            total_customers=customers_count,
+            total_orders=total_orders,
+            total_customers=total_customers,
             avg_order_value=avg_order_value,
             monthly_revenue=monthly_revenue,
         )
 
-    async def get_orders_by_region(self, db: AsyncSession, tenant_id: int) -> List[RegionSales]:
+    async def get_orders_by_region(self, db: AsyncSession, tenant_id: int) -> List[RegionalSales]:
         result = await db.execute(
             select(
                 SalesOrder.region,
-                func.coalesce(func.sum(SalesOrder.total), 0).label("total_revenue"),
-                func.count(SalesOrder.id).label("orders_count"),
-            )
-            .where(
+                func.sum(SalesOrder.total).label("revenue"),
+                func.count(SalesOrder.id).label("orders"),
+            ).where(
                 SalesOrder.tenant_id == tenant_id,
-                SalesOrder.region.is_not(None),
-                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
-            )
-            .group_by(SalesOrder.region)
-            .order_by(func.sum(SalesOrder.total).desc())
+                SalesOrder.region.isnot(None),
+            ).group_by(SalesOrder.region)
         )
         rows = result.all()
-        return [
-            RegionSales(
-                region=row.region or "Unknown",
-                total_revenue=Decimal(str(row.total_revenue)),
-                orders_count=row.orders_count,
+        sales_by_region = []
+        for row in rows:
+            # Count customers in region
+            cust_result = await db.execute(
+                select(func.count()).select_from(Customer).where(
+                    Customer.tenant_id == tenant_id,
+                    Customer.region == row.region,
+                )
             )
-            for row in rows
-        ]
+            cust_count = cust_result.scalar_one()
+            sales_by_region.append(RegionalSales(
+                region=row.region or "Unknown",
+                total_revenue=Decimal(str(row.revenue or 0)),
+                orders_count=row.orders,
+                customers_count=cust_count,
+            ))
+        return sales_by_region
+
+    async def apply_price_list(
+        self, db: AsyncSession, tenant_id: int, customer_id: int, product_id: int, qty: Decimal
+    ) -> PriceCalculation:
+        customer = await self.get_customer(db, tenant_id, customer_id)
+        base_price = None
+        discount_percent = Decimal("0")
+        final_price = Decimal("0")
+
+        if customer.price_list_id:
+            # Look for matching price list item
+            result = await db.execute(
+                select(PriceListItem).where(
+                    PriceListItem.price_list_id == customer.price_list_id,
+                    PriceListItem.product_id == product_id,
+                    PriceListItem.min_qty <= qty,
+                ).order_by(PriceListItem.min_qty.desc())
+            )
+            item = result.scalars().first()
+            if item:
+                base_price = item.price
+                discount_percent = item.discount_percent
+                final_price = base_price * (1 - discount_percent / 100)
+
+        return PriceCalculation(
+            product_id=product_id,
+            customer_id=customer_id,
+            qty=qty,
+            base_price=base_price,
+            discount_percent=discount_percent,
+            final_price=final_price,
+        )
 
 
 sales_service = SalesService()
