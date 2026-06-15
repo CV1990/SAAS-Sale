@@ -229,19 +229,11 @@ class SalesService:
 
     async def update_order(self, db: AsyncSession, order_id: int, tenant_id: int, data: SalesOrderUpdate) -> SalesOrder:
         order = await self.get_order(db, order_id, tenant_id)
-        if order.state not in (OrderState.DRAFT,):
+        if order.state not in (OrderState.draft,):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be edited")
-        update_data = data.model_dump(exclude_unset=True, exclude={"lines"})
+        update_data = data.model_dump(exclude_unset=True)
         for field, value in update_data.items():
             setattr(order, field, value)
-        if data.lines is not None:
-            for line in order.lines:
-                await db.delete(line)
-            order.lines = []
-            for line_data in data.lines:
-                line = SalesOrderLine(**line_data.model_dump())
-                order.lines.append(line)
-            self._compute_so_totals(order)
         db.add(order)
         await db.flush()
         await db.refresh(order)
@@ -249,9 +241,9 @@ class SalesService:
 
     async def confirm_order(self, db: AsyncSession, order_id: int, tenant_id: int) -> SalesOrder:
         order = await self.get_order(db, order_id, tenant_id)
-        if order.state != OrderState.DRAFT:
+        if order.state != OrderState.draft:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be confirmed")
-        order.state = OrderState.CONFIRMED
+        order.state = OrderState.confirmed
         db.add(order)
         await db.flush()
         await db.refresh(order)
@@ -259,16 +251,16 @@ class SalesService:
 
     async def delete_order(self, db: AsyncSession, order_id: int, tenant_id: int) -> None:
         order = await self.get_order(db, order_id, tenant_id)
-        if order.state not in (OrderState.DRAFT,):
+        if order.state not in (OrderState.draft,):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft orders can be deleted")
         order.is_active = False
-        order.state = OrderState.CANCELLED
+        order.state = OrderState.cancelled
         db.add(order)
         await db.flush()
 
     async def ship_order(self, db: AsyncSession, order_id: int, tenant_id: int, data: ShipOrderRequest) -> Shipment:
         order = await self.get_order(db, order_id, tenant_id)
-        if order.state not in (OrderState.CONFIRMED, OrderState.PICKING):
+        if order.state not in (OrderState.confirmed, OrderState.processing):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order must be confirmed before shipping")
         shipment = Shipment(
             tenant_id=tenant_id,
@@ -282,7 +274,7 @@ class SalesService:
             notes=data.notes,
         )
         db.add(shipment)
-        order.state = OrderState.SHIPPED
+        order.state = OrderState.shipped
         db.add(order)
         await db.flush()
         await db.refresh(shipment)
@@ -312,7 +304,7 @@ class SalesService:
         rev_result = await db.execute(
             select(func.coalesce(func.sum(SalesOrder.total), 0)).where(
                 SalesOrder.tenant_id == tenant_id,
-                SalesOrder.state.not_in([OrderState.DRAFT, OrderState.CANCELLED]),
+                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
             )
         )
         total_revenue = Decimal(str(rev_result.scalar_one()))
@@ -341,7 +333,7 @@ class SalesService:
             )
             .where(
                 SalesOrder.tenant_id == tenant_id,
-                SalesOrder.state.not_in([OrderState.DRAFT, OrderState.CANCELLED]),
+                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
             )
             .group_by("year", "month")
             .order_by("year", "month")
@@ -375,7 +367,7 @@ class SalesService:
             .where(
                 SalesOrder.tenant_id == tenant_id,
                 SalesOrder.region.is_not(None),
-                SalesOrder.state.not_in([OrderState.DRAFT, OrderState.CANCELLED]),
+                SalesOrder.state.not_in([OrderState.draft, OrderState.cancelled]),
             )
             .group_by(SalesOrder.region)
             .order_by(func.sum(SalesOrder.total).desc())

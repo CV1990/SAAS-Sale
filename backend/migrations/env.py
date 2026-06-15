@@ -17,6 +17,7 @@ import app.modules.erp.hr.models  # noqa: F401
 import app.modules.erp.purchase.models  # noqa: F401
 import app.modules.inventory.models  # noqa: F401
 import app.modules.sales.models  # noqa: F401
+import app.modules.promotions.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

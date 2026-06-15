@@ -40,6 +40,7 @@ async def test_engine():
         import app.modules.erp.purchase.models  # noqa
         import app.modules.inventory.models  # noqa
         import app.modules.sales.models  # noqa
+        import app.modules.promotions.models  # noqa
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     async with engine.begin() as conn:
