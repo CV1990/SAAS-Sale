@@ -168,7 +168,7 @@ class SalesService:
         discount_total = Decimal("0")
         tax_amount = Decimal("0")
         for line in order.lines:
-            qty = Decimal(str(line.qty))
+            qty = Decimal(str(line.quantity))
             price = Decimal(str(line.unit_price))
             disc_pct = Decimal(str(line.discount_percent)) / 100
             tax_rate = Decimal(str(line.tax_rate)) / 100
@@ -176,13 +176,12 @@ class SalesService:
             line_discount = line_subtotal * disc_pct
             line_after_disc = line_subtotal - line_discount
             line_tax = line_after_disc * tax_rate
-            line.discount_amount = line_discount
             line.subtotal = line_after_disc + line_tax
             subtotal += line_subtotal
             discount_total += line_discount
             tax_amount += line_tax
         order.subtotal = subtotal
-        order.discount_total = discount_total
+        order.discount_amount = discount_total
         order.tax_amount = tax_amount
         order.total = subtotal - discount_total + tax_amount
 
@@ -274,11 +273,12 @@ class SalesService:
         shipment = Shipment(
             tenant_id=tenant_id,
             order_id=order_id,
-            date=datetime.now(timezone.utc),
+            ship_date=data.ship_date,
             tracking_number=data.tracking_number,
             carrier=data.carrier,
-            state=ShipmentState.SHIPPED,
+            status=ShipmentStatus.in_transit,
             estimated_delivery=data.estimated_delivery,
+            shipping_address=data.shipping_address,
             notes=data.notes,
         )
         db.add(shipment)
@@ -295,7 +295,7 @@ class SalesService:
         if order_id:
             query = query.where(Shipment.order_id == order_id)
         count = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-        result = await db.execute(query.offset(skip).limit(limit).order_by(Shipment.date.desc()))
+        result = await db.execute(query.offset(skip).limit(limit).order_by(Shipment.ship_date.desc()))
         return count, list(result.scalars().all())
 
     async def get_shipment(self, db: AsyncSession, shipment_id: int, tenant_id: int) -> Shipment:
@@ -359,8 +359,8 @@ class SalesService:
 
         return DashboardStats(
             total_revenue=total_revenue,
-            orders_count=orders_count,
-            customers_count=customers_count,
+            total_orders=orders_count,
+            total_customers=customers_count,
             avg_order_value=avg_order_value,
             monthly_revenue=monthly_revenue,
         )
