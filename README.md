@@ -103,18 +103,46 @@ SAAS-Sale/
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) — System design, tech stack, module descriptions
-- [Promotions Engine](docs/PROMOTIONS_ENGINE.md) — Condition types, discount types, examples
-- [SAP Integration](docs/SAP_INTEGRATION.md) — Connection setup, sync strategy, field mapping
-- [Deployment](docs/DEPLOYMENT.md) — Local setup, AWS deployment, environment variables
+| Document | Description |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | System design, tech stack, module descriptions, security |
+| [API Reference](docs/API.md) | All endpoints, request/response examples, WebSocket events |
+| [Promotions Engine](docs/PROMOTIONS_ENGINE.md) | Condition types, discount types, JSON examples, conflict resolution |
+| [SAP Integration](docs/SAP_INTEGRATION.md) | Connection setup, field mappings, sync strategy, error handling |
+| [Deployment](docs/DEPLOYMENT.md) | Local setup, AWS deployment, environment variables, troubleshooting |
 
 ## Technology Stack
 
-| Component | Technology |
-|---|---|
-| Backend | Python 3.12, FastAPI, SQLAlchemy 2.0 async |
-| Database | PostgreSQL 16 |
-| Cache/Queue | Redis 7 + Celery |
-| Frontend | React 18, TypeScript, Vite, Tailwind CSS |
-| Container | Docker + Docker Compose |
-| Cloud | AWS ECS Fargate + RDS + ElastiCache |
+| Component       | Technology                              | Version  |
+|-----------------|-----------------------------------------|----------|
+| Backend API     | Python + FastAPI + SQLAlchemy (async)   | 3.12 / 0.111+ / 2.0+ |
+| Database        | PostgreSQL                              | 16       |
+| Cache / Broker  | Redis                                   | 7        |
+| Task Queue      | Celery + Celery Beat                    | 5.3+     |
+| Frontend        | React + TypeScript + Vite               | 18 / 5+  |
+| UI Styling      | Tailwind CSS + shadcn/ui                | 3+       |
+| Reverse Proxy   | Nginx                                   | 1.27     |
+| Containers      | Docker + Docker Compose                 | 24+      |
+| Cloud           | AWS ECS Fargate + RDS + ElastiCache + ALB | — |
+| IaC             | AWS CloudFormation                      | — |
+
+## Development Commands
+
+```bash
+make help           # Show all available commands
+make up-local       # Start all services locally
+make up-dev         # Start with hot-reload, PgAdmin, Flower
+make migrate        # Run database migrations
+make seed           # Seed database with sample data
+make test           # Run test suite
+make lint           # Run Python (ruff) and frontend (eslint) linting
+make shell-backend  # Open shell in backend container
+make logs-local     # Follow all container logs
+make clean          # Remove all containers and volumes
+```
+
+## License
+
+Copyright (c) 2025 SAAS ERP+CRM Platform. All rights reserved.
+
+This software is proprietary and confidential. Unauthorized copying, distribution, or use is strictly prohibited without explicit written permission from the copyright holder.
