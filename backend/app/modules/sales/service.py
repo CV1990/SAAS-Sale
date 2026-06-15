@@ -6,7 +6,7 @@ from sqlalchemy import select, func, and_, or_, extract
 from fastapi import HTTPException, status
 from app.modules.sales.models import (
     Customer, PriceList, PriceListItem, SalesOrder, SalesOrderLine, Shipment,
-    OrderState, ShipmentState, CustomerSegment
+    OrderState, ShipmentStatus, CustomerSegment
 )
 from app.modules.sales.schemas import (
     CustomerCreate, CustomerUpdate, CustomerFilter,

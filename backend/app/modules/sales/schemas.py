@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 from datetime import datetime, date
 from decimal import Decimal
@@ -285,7 +285,29 @@ class RegionalSales(BaseModel):
 class PriceCalculation(BaseModel):
     product_id: int
     customer_id: int
-    qty: Decimal
+    quantity: Decimal
     base_price: Optional[Decimal] = None
     discount_percent: Decimal = Decimal("0")
     final_price: Decimal
+    price_list_name: Optional[str] = None
+
+
+class CustomerFilter(BaseModel):
+    segment: Optional[CustomerSegment] = None
+    region: Optional[str] = None
+    assigned_to: Optional[int] = None
+    search: Optional[str] = None
+
+
+class SalesOrderFilter(BaseModel):
+    state: Optional[OrderState] = None
+    region: Optional[str] = None
+    customer_id: Optional[int] = None
+    date_from: Optional[datetime] = None
+    date_to: Optional[datetime] = None
+
+
+class RegionSales(BaseModel):
+    region: str
+    total_revenue: Decimal
+    orders_count: int
