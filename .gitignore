@@ -153,3 +153,4 @@ frontend/public/generated/
 secrets/
 *.secret
 *.secrets
+.claude/
