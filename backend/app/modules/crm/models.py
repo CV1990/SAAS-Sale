@@ -1,8 +1,5 @@
 import enum
-from sqlalchemy import (
-    Column, Integer, String, Boolean, DateTime, ForeignKey, JSON,
-    Text, Numeric, Enum as SAEnum
-)
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text, Numeric, Enum as SAEnum
 from sqlalchemy.orm import relationship
 from app.core.database import Base, TimestampMixin
 
@@ -38,7 +35,7 @@ class ActivityType(str, enum.Enum):
 
 
 class Contact(Base, TimestampMixin):
-    __tablename__ = "crm_contacts"
+    __tablename__ = "contacts"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -58,12 +55,12 @@ class Contact(Base, TimestampMixin):
     source = Column(String(100), nullable=True)
     notes = Column(Text, nullable=True)
 
-    leads = relationship("Lead", back_populates="contact")
-    activities = relationship("Activity", back_populates="contact")
+    leads = relationship("Lead", back_populates="contact", foreign_keys="Lead.contact_id")
+    activities = relationship("Activity", back_populates="contact", foreign_keys="Activity.contact_id")
 
 
 class Pipeline(Base, TimestampMixin):
-    __tablename__ = "crm_pipelines"
+    __tablename__ = "pipelines"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -75,36 +72,36 @@ class Pipeline(Base, TimestampMixin):
 
 
 class Lead(Base, TimestampMixin):
-    __tablename__ = "crm_leads"
+    __tablename__ = "leads"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    contact_id = Column(Integer, ForeignKey("crm_contacts.id"), nullable=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id"), nullable=True)
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     expected_value = Column(Numeric(15, 2), nullable=True)
     probability = Column(Integer, default=0)
     stage = Column(SAEnum(LeadStage), default=LeadStage.new, nullable=False)
-    pipeline_id = Column(Integer, ForeignKey("crm_pipelines.id"), nullable=True)
+    pipeline_id = Column(Integer, ForeignKey("pipelines.id"), nullable=True)
     close_date = Column(DateTime(timezone=True), nullable=True)
     source = Column(String(100), nullable=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
-    lost_reason = Column(String(500), nullable=True)
+    lost_reason = Column(Text, nullable=True)
     tags = Column(JSON, default=list)
 
-    contact = relationship("Contact", back_populates="leads")
+    contact = relationship("Contact", back_populates="leads", foreign_keys=[contact_id])
     pipeline = relationship("Pipeline", back_populates="leads")
-    activities = relationship("Activity", back_populates="lead")
+    activities = relationship("Activity", back_populates="lead", foreign_keys="Activity.lead_id")
 
 
 class Activity(Base, TimestampMixin):
-    __tablename__ = "crm_activities"
+    __tablename__ = "activities"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     type = Column(SAEnum(ActivityType), nullable=False)
-    contact_id = Column(Integer, ForeignKey("crm_contacts.id"), nullable=True)
-    lead_id = Column(Integer, ForeignKey("crm_leads.id"), nullable=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id"), nullable=True)
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True)
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     due_date = Column(DateTime(timezone=True), nullable=True)
@@ -112,5 +109,5 @@ class Activity(Base, TimestampMixin):
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
     outcome = Column(Text, nullable=True)
 
-    contact = relationship("Contact", back_populates="activities")
-    lead = relationship("Lead", back_populates="activities")
+    contact = relationship("Contact", back_populates="activities", foreign_keys=[contact_id])
+    lead = relationship("Lead", back_populates="activities", foreign_keys=[lead_id])

@@ -26,6 +26,8 @@ async def lifespan(app: FastAPI):
         import app.modules.erp.purchase.models  # noqa
         import app.modules.inventory.models  # noqa
         import app.modules.sales.models  # noqa
+        import app.modules.promotions.models  # noqa
+        import app.modules.sap.models  # noqa
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
     yield
@@ -70,6 +72,8 @@ from app.modules.erp.hr.routes import router as hr_router
 from app.modules.erp.purchase.routes import router as purchase_router
 from app.modules.inventory.routes import router as inventory_router
 from app.modules.sales.routes import router as sales_router
+from app.modules.promotions.routes import router as promotions_router
+from app.modules.sap.routes import router as sap_router
 
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(crm_router, prefix=settings.API_V1_STR)
@@ -78,3 +82,5 @@ app.include_router(hr_router, prefix=settings.API_V1_STR)
 app.include_router(purchase_router, prefix=settings.API_V1_STR)
 app.include_router(inventory_router, prefix=settings.API_V1_STR)
 app.include_router(sales_router, prefix=settings.API_V1_STR)
+app.include_router(promotions_router, prefix=settings.API_V1_STR)
+app.include_router(sap_router, prefix=settings.API_V1_STR)

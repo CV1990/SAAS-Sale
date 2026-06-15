@@ -1,8 +1,9 @@
-version: "3.9"
+version: '3.8'
 
 services:
   postgres:
     image: postgres:16-alpine
+    container_name: saas-erp-postgres
     env_file:
       - .env.local
     environment:
@@ -11,6 +12,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
     networks:
       - internal
     healthcheck:
@@ -19,11 +22,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    env_file:
-      - .env.local
+    container_name: saas-erp-redis
     volumes:
       - redis_data:/data
     networks:
@@ -34,48 +37,75 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    restart: unless-stopped
+    command: redis-server --appendonly yes
 
   backend:
     build:
       context: ./backend
+      dockerfile: Dockerfile
+    container_name: saas-erp-backend
     env_file:
       - .env.local
-    expose:
-      - "8000"
-    networks:
-      - internal
-      - external
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    expose:
+      - "8000"
+    ports:
+      - "8000:8000"
+    networks:
+      - internal
+      - external
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
 
   celery-worker:
     build:
       context: ./backend
+      dockerfile: Dockerfile
+    container_name: saas-erp-celery-worker
     command: celery -A app.celery_app worker --loglevel=info
     env_file:
       - .env.local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - internal
-    depends_on:
-      - backend
+    restart: unless-stopped
 
   celery-beat:
     build:
       context: ./backend
-    command: celery -A app.celery_app beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+      dockerfile: Dockerfile
+    container_name: saas-erp-celery-beat
+    command: celery -A app.celery_app beat --loglevel=info
     env_file:
       - .env.local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - internal
-    depends_on:
-      - backend
+    restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
+      dockerfile: Dockerfile
+    container_name: saas-erp-frontend
     env_file:
       - .env.local
     expose:
@@ -83,20 +113,26 @@ services:
     networks:
       - internal
       - external
+    restart: unless-stopped
 
   nginx:
     build:
       context: ./nginx
+      dockerfile: Dockerfile
+    container_name: saas-erp-nginx
     env_file:
       - .env.local
     ports:
       - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
     networks:
       - internal
       - external
-    depends_on:
-      - backend
-      - frontend
+    restart: unless-stopped
 
 networks:
   internal:
@@ -107,4 +143,6 @@ networks:
 
 volumes:
   postgres_data:
+    driver: local
   redis_data:
+    driver: local
