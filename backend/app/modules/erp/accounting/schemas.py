@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional, List
+from pydantic import BaseModel, Field
+from typing import Optional, List, Any
 from datetime import datetime
 from decimal import Decimal
 from app.modules.erp.accounting.models import (
@@ -7,10 +7,10 @@ from app.modules.erp.accounting.models import (
 )
 
 
-# Account
+# Account schemas
 class AccountCreate(BaseModel):
-    code: str
-    name: str
+    code: str = Field(..., min_length=1, max_length=50)
+    name: str = Field(..., min_length=1, max_length=255)
     type: AccountType
     parent_id: Optional[int] = None
     description: Optional[str] = None
@@ -44,44 +44,45 @@ class AccountResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-# Journal
+# Journal schemas
 class JournalCreate(BaseModel):
-    name: str
-    code: str
+    name: str = Field(..., min_length=1, max_length=255)
     type: JournalType
+    code: str = Field(..., min_length=1, max_length=20)
     default_account_id: Optional[int] = None
-    sequence_prefix: str = "JRN"
+    currency: str = "USD"
 
 
 class JournalUpdate(BaseModel):
     name: Optional[str] = None
-    code: Optional[str] = None
     type: Optional[JournalType] = None
+    code: Optional[str] = None
     default_account_id: Optional[int] = None
-    sequence_prefix: Optional[str] = None
+    currency: Optional[str] = None
 
 
 class JournalResponse(BaseModel):
     id: int
     tenant_id: int
     name: str
-    code: str
     type: JournalType
+    code: str
     default_account_id: Optional[int] = None
-    sequence_prefix: str
+    currency: str
     is_active: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
 
 
-# Journal Entry Line
+# Journal Entry Line schemas
 class JournalEntryLineCreate(BaseModel):
     account_id: int
     name: Optional[str] = None
     debit: Decimal = Decimal("0")
     credit: Decimal = Decimal("0")
     partner_id: Optional[int] = None
+    currency: str = "USD"
 
 
 class JournalEntryLineResponse(BaseModel):
@@ -92,24 +93,27 @@ class JournalEntryLineResponse(BaseModel):
     debit: Decimal
     credit: Decimal
     partner_id: Optional[int] = None
+    currency: str
 
     model_config = {"from_attributes": True}
 
 
-# Journal Entry
+# Journal Entry schemas
 class JournalEntryCreate(BaseModel):
     journal_id: int
+    name: Optional[str] = None
     date: datetime
-    ref: Optional[str] = None
-    notes: Optional[str] = None
-    lines: List[JournalEntryLineCreate]
+    memo: Optional[str] = None
+    reference: Optional[str] = None
+    lines: List[JournalEntryLineCreate] = []
 
 
 class JournalEntryUpdate(BaseModel):
+    journal_id: Optional[int] = None
+    name: Optional[str] = None
     date: Optional[datetime] = None
-    ref: Optional[str] = None
-    notes: Optional[str] = None
-    lines: Optional[List[JournalEntryLineCreate]] = None
+    memo: Optional[str] = None
+    reference: Optional[str] = None
 
 
 class JournalEntryResponse(BaseModel):
@@ -119,10 +123,10 @@ class JournalEntryResponse(BaseModel):
     name: Optional[str] = None
     date: datetime
     state: EntryState
+    memo: Optional[str] = None
     total_debit: Decimal
     total_credit: Decimal
-    ref: Optional[str] = None
-    notes: Optional[str] = None
+    reference: Optional[str] = None
     lines: List[JournalEntryLineResponse] = []
     is_active: bool
     created_at: datetime
@@ -130,11 +134,11 @@ class JournalEntryResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-# Tax
+# Tax schemas
 class TaxCreate(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=255)
     type: TaxType = TaxType.percentage
-    amount: Decimal
+    rate: Decimal = Field(..., ge=0)
     applies_to: TaxAppliesTo = TaxAppliesTo.both
     account_id: Optional[int] = None
     description: Optional[str] = None
@@ -143,7 +147,7 @@ class TaxCreate(BaseModel):
 class TaxUpdate(BaseModel):
     name: Optional[str] = None
     type: Optional[TaxType] = None
-    amount: Optional[Decimal] = None
+    rate: Optional[Decimal] = None
     applies_to: Optional[TaxAppliesTo] = None
     account_id: Optional[int] = None
     description: Optional[str] = None
@@ -154,7 +158,7 @@ class TaxResponse(BaseModel):
     tenant_id: int
     name: str
     type: TaxType
-    amount: Decimal
+    rate: Decimal
     applies_to: TaxAppliesTo
     account_id: Optional[int] = None
     description: Optional[str] = None
@@ -164,10 +168,10 @@ class TaxResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-# Invoice Line
+# Invoice Line schemas
 class InvoiceLineCreate(BaseModel):
     product_id: Optional[int] = None
-    name: str
+    description: str
     quantity: Decimal = Decimal("1")
     unit_price: Decimal
     discount: Decimal = Decimal("0")
@@ -179,39 +183,38 @@ class InvoiceLineResponse(BaseModel):
     id: int
     invoice_id: int
     product_id: Optional[int] = None
-    name: str
+    description: str
     quantity: Decimal
     unit_price: Decimal
     discount: Decimal
     tax_id: Optional[int] = None
-    subtotal: Decimal
     account_id: Optional[int] = None
+    subtotal: Decimal
 
     model_config = {"from_attributes": True}
 
 
-# Invoice
+# Invoice schemas
 class InvoiceCreate(BaseModel):
-    type: InvoiceType = InvoiceType.invoice
+    type: InvoiceType
     partner_id: Optional[int] = None
     partner_name: Optional[str] = None
-    journal_id: Optional[int] = None
     date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    journal_id: Optional[int] = None
     currency: str = "USD"
     notes: Optional[str] = None
-    lines: List[InvoiceLineCreate]
+    lines: List[InvoiceLineCreate] = []
 
 
 class InvoiceUpdate(BaseModel):
     partner_id: Optional[int] = None
     partner_name: Optional[str] = None
-    journal_id: Optional[int] = None
     date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    journal_id: Optional[int] = None
     currency: Optional[str] = None
     notes: Optional[str] = None
-    lines: Optional[List[InvoiceLineCreate]] = None
 
 
 class InvoiceResponse(BaseModel):
@@ -222,15 +225,14 @@ class InvoiceResponse(BaseModel):
     state: InvoiceState
     partner_id: Optional[int] = None
     partner_name: Optional[str] = None
-    journal_id: Optional[int] = None
     date: Optional[datetime] = None
     due_date: Optional[datetime] = None
-    amount_untaxed: Decimal
-    amount_tax: Decimal
-    amount_total: Decimal
-    amount_paid: Decimal
-    amount_residual: Decimal
+    journal_id: Optional[int] = None
     currency: str
+    subtotal: Decimal
+    tax_amount: Decimal
+    total: Decimal
+    paid_amount: Decimal
     notes: Optional[str] = None
     lines: List[InvoiceLineResponse] = []
     is_active: bool
@@ -247,9 +249,3 @@ class TrialBalanceLine(BaseModel):
     total_debit: Decimal
     total_credit: Decimal
     balance: Decimal
-
-
-class TrialBalanceResponse(BaseModel):
-    lines: List[TrialBalanceLine]
-    total_debit: Decimal
-    total_credit: Decimal

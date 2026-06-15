@@ -1,8 +1,5 @@
 import enum
-from sqlalchemy import (
-    Column, Integer, String, Boolean, DateTime, ForeignKey, JSON,
-    Text, Numeric, Enum as SAEnum, Date
-)
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text, Numeric, Date, Enum as SAEnum
 from sqlalchemy.orm import relationship
 from app.core.database import Base, TimestampMixin
 
@@ -16,16 +13,9 @@ class EmploymentType(str, enum.Enum):
 
 class EmployeeStatus(str, enum.Enum):
     active = "active"
+    inactive = "inactive"
     on_leave = "on_leave"
     terminated = "terminated"
-    suspended = "suspended"
-
-
-class PayrollStatus(str, enum.Enum):
-    draft = "draft"
-    approved = "approved"
-    paid = "paid"
-    cancelled = "cancelled"
 
 
 class LeaveType(str, enum.Enum):
@@ -34,7 +24,7 @@ class LeaveType(str, enum.Enum):
     maternity = "maternity"
     paternity = "paternity"
     unpaid = "unpaid"
-    emergency = "emergency"
+    other = "other"
 
 
 class LeaveStatus(str, enum.Enum):
@@ -44,30 +34,29 @@ class LeaveStatus(str, enum.Enum):
     cancelled = "cancelled"
 
 
-class AttendanceStatus(str, enum.Enum):
-    present = "present"
-    absent = "absent"
-    late = "late"
-    half_day = "half_day"
-    work_from_home = "work_from_home"
+class PayrollStatus(str, enum.Enum):
+    draft = "draft"
+    approved = "approved"
+    paid = "paid"
 
 
 class Department(Base, TimestampMixin):
-    __tablename__ = "hr_departments"
+    __tablename__ = "departments"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     name = Column(String(255), nullable=False)
-    parent_id = Column(Integer, ForeignKey("hr_departments.id"), nullable=True)
-    manager_id = Column(Integer, ForeignKey("hr_employees.id"), nullable=True)
+    code = Column(String(50), nullable=True)
+    parent_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    manager_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
     description = Column(Text, nullable=True)
 
-    parent = relationship("Department", remote_side="Department.id", backref="sub_departments")
+    parent = relationship("Department", remote_side=[id], backref="children", foreign_keys=[parent_id])
     employees = relationship("Employee", back_populates="department", foreign_keys="Employee.department_id")
 
 
 class Employee(Base, TimestampMixin):
-    __tablename__ = "hr_employees"
+    __tablename__ = "employees"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -77,41 +66,44 @@ class Employee(Base, TimestampMixin):
     last_name = Column(String(100), nullable=False)
     email = Column(String(255), nullable=False)
     phone = Column(String(50), nullable=True)
-    department_id = Column(Integer, ForeignKey("hr_departments.id"), nullable=True)
+    mobile = Column(String(50), nullable=True)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
     job_title = Column(String(255), nullable=True)
-    employment_type = Column(SAEnum(EmploymentType), default=EmploymentType.full_time)
-    status = Column(SAEnum(EmployeeStatus), default=EmployeeStatus.active)
+    employment_type = Column(SAEnum(EmploymentType), default=EmploymentType.full_time, nullable=False)
+    status = Column(SAEnum(EmployeeStatus), default=EmployeeStatus.active, nullable=False)
     hire_date = Column(Date, nullable=True)
     termination_date = Column(Date, nullable=True)
-    base_salary = Column(Numeric(15, 2), nullable=True)
+    salary = Column(Numeric(15, 2), nullable=True)
     currency = Column(String(10), default="USD")
-    manager_id = Column(Integer, ForeignKey("hr_employees.id"), nullable=True)
+    manager_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
     address = Column(Text, nullable=True)
-    national_id = Column(String(100), nullable=True)
     date_of_birth = Column(Date, nullable=True)
+    national_id = Column(String(100), nullable=True)
+    bank_account = Column(String(255), nullable=True)
+    emergency_contact = Column(JSON, default=dict)
+    skills = Column(JSON, default=list)
 
     department = relationship("Department", back_populates="employees", foreign_keys=[department_id])
-    manager = relationship("Employee", remote_side="Employee.id", foreign_keys="Employee.manager_id")
+    manager = relationship("Employee", remote_side=[id], foreign_keys=[manager_id])
     payrolls = relationship("Payroll", back_populates="employee")
     leave_requests = relationship("LeaveRequest", back_populates="employee")
     attendances = relationship("Attendance", back_populates="employee")
 
 
 class Payroll(Base, TimestampMixin):
-    __tablename__ = "hr_payrolls"
+    __tablename__ = "payrolls"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    employee_id = Column(Integer, ForeignKey("hr_employees.id"), nullable=False)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
     period_start = Column(Date, nullable=False)
     period_end = Column(Date, nullable=False)
     basic_salary = Column(Numeric(15, 2), nullable=False)
     allowances = Column(Numeric(15, 2), default=0)
-    deductions = Column(JSON, default=dict)
+    deductions = Column(JSON, default=list)  # [{name, amount}]
     total_deductions = Column(Numeric(15, 2), default=0)
-    gross_salary = Column(Numeric(15, 2), nullable=False)
     net_salary = Column(Numeric(15, 2), nullable=False)
-    status = Column(SAEnum(PayrollStatus), default=PayrollStatus.draft)
+    status = Column(SAEnum(PayrollStatus), default=PayrollStatus.draft, nullable=False)
     approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at = Column(DateTime(timezone=True), nullable=True)
     paid_at = Column(DateTime(timezone=True), nullable=True)
@@ -121,17 +113,17 @@ class Payroll(Base, TimestampMixin):
 
 
 class LeaveRequest(Base, TimestampMixin):
-    __tablename__ = "hr_leave_requests"
+    __tablename__ = "leave_requests"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    employee_id = Column(Integer, ForeignKey("hr_employees.id"), nullable=False)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
     leave_type = Column(SAEnum(LeaveType), nullable=False)
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=False)
-    days_requested = Column(Numeric(5, 1), nullable=False)
+    days = Column(Integer, nullable=False)
     reason = Column(Text, nullable=True)
-    status = Column(SAEnum(LeaveStatus), default=LeaveStatus.pending)
+    status = Column(SAEnum(LeaveStatus), default=LeaveStatus.pending, nullable=False)
     approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at = Column(DateTime(timezone=True), nullable=True)
     rejection_reason = Column(Text, nullable=True)
@@ -140,16 +132,16 @@ class LeaveRequest(Base, TimestampMixin):
 
 
 class Attendance(Base, TimestampMixin):
-    __tablename__ = "hr_attendance"
+    __tablename__ = "attendances"
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    employee_id = Column(Integer, ForeignKey("hr_employees.id"), nullable=False)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
     date = Column(Date, nullable=False)
     check_in = Column(DateTime(timezone=True), nullable=True)
     check_out = Column(DateTime(timezone=True), nullable=True)
-    hours_worked = Column(Numeric(5, 2), nullable=True)
-    status = Column(SAEnum(AttendanceStatus), default=AttendanceStatus.present)
+    hours_worked = Column(Numeric(5, 2), default=0)
+    is_present = Column(Boolean, default=True)
     notes = Column(Text, nullable=True)
 
     employee = relationship("Employee", back_populates="attendances")
